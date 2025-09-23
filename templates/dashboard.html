@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}แดชบอร์ด{% endblock %}
+
+{% block content %}
+<div class="container mt-4">
+  <h2 class="mb-4">แดชบอร์ด</h2>
+
+  {% if data %}
+    <div class="row">
+      {% for cow in data %}
+        <div class="col-md-4 mb-3">
+          <div class="card shadow-sm">
+            {% if cow['visible_image_path'] %}
+              <img src="{{ url_for('static', filename=cow['visible_image_path']) }}" 
+                   class="card-img-top" alt="ภาพวัว (กล้องปกติ)">
+            {% else %}
+              <img src="{{ url_for('static', filename='no-image.png') }}" 
+                   class="card-img-top" alt="ไม่มีภาพ">
+            {% endif %}
+            <div class="card-body">
+              <h5 class="card-title">วัว: {{ cow['cow_name'] or 'ไม่ระบุชื่อ' }}</h5>
+              <p><strong>RFID Tag:</strong> {{ cow['rfid_tag'] or 'ไม่ระบุ' }}</p>
+              <p><strong>อุณหภูมิ:</strong> {{ cow['temperature'] }} °C</p>
+              <p class="card-text"><small class="text-muted">{{ cow['timestamp'] }}</small></p>
+              <a href="{{ url_for('view_details', id=cow['id']) }}" class="btn btn-primary">ดูรายละเอียด</a>
+            </div>
+          </div>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="alert alert-info">ยังไม่มีข้อมูลวัวที่บันทึก</div>
+  {% endif %}
+</div>
+{% endblock %}
+
