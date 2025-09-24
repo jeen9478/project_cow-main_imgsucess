@@ -3,42 +3,134 @@
 
 {% block head_extra %}
 <style>
+  /* การ์ดใหญ่ */
   .card-report {
-    background: #ffffff;
-    padding: 20px 30px;
+    background: linear-gradient(135deg, #f0fff4, #ffffff); /* เขียวอ่อน -> ขาว */
+    padding: 25px 30px;
     border-radius: 16px;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.05);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.08);
+    margin-bottom: 20px;
+    border: 1px solid #d4edda;
   }
   h3.report-title {
-    font-weight: bold;
+    font-weight: 700;
     margin-bottom: 20px;
+    color: #2c3e50;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 2px solid #d4edda;
+    padding-bottom: 8px;
   }
-  .form-inline .form-control {
-    min-width: 160px;
+  h3.report-title::before {
+    content: "📋";
+    font-size: 1.5rem;
   }
+
+  /* label */
+  .form-label {
+    font-weight: 600;
+    color: #2d6a4f;
+    margin-bottom: 6px;
+  }
+
+  /* input + select */
+  .form-select, .form-control {
+    border-radius: 10px;
+    border: 1px solid #ccc;
+    transition: 0.2s;
+  }
+  .form-select:focus, .form-control:focus {
+    border-color: #27ae60;
+    box-shadow: 0 0 8px rgba(39,174,96,0.25);
+  }
+
+  /* ปุ่มค้นหา */
+  .btn-primary {
+    border-radius: 10px;
+    font-weight: 600;
+    background-color: #81ecec;
+    border: none;
+    color: #2d3436;
+    transition: 0.2s;
+  }
+  .btn-primary:hover {
+    background-color: #00cec9;
+    color: white;
+  }
+
+  /* ปุ่ม export */
   .btn-export {
-    min-width: 140px;
+    min-width: 160px;
+    border-radius: 12px;
+    font-weight: 600;
+    box-shadow: 0 3px 6px rgba(0,0,0,0.1);
+    transition: 0.2s;
+  }
+  .btn-export:hover {
+    transform: translateY(-2px);
+  }
+
+  /* ตาราง */
+  table {
+    border-radius: 12px;
+    overflow: hidden;
   }
   table th {
-    background: #dff6e0;
-    color: #333;
+    background: #a8e6cf;   /* เขียวอ่อน */
+    color: #1b4332;
     text-align: center;
+    font-weight: 700;
   }
   table td {
     vertical-align: middle;
     text-align: center;
   }
-  .badge-empty {
-    color: #aaa;
+  .table-striped tbody tr:nth-child(odd) {
+    background-color: #f8fdf9; /* สลับสีเขียวจาง */
+  }
+  .table-striped tbody tr:hover {
+    background-color: #e9f7ef;
+  }
+
+  /* กล่องสรุป */
+  .summary-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 15px;
+    max-width: 350px;
+  }
+  .summary-item {
+    padding: 6px 12px;
+    border-radius: 8px;
+    font-weight: 500;
+    font-size: 0.95rem;   /* ขนาดเล็กลง */
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .summary-normal {
+    background: #ecfdf5;
+    color: #2d6a4f;
+    border: 1px solid #95d5b2;
+  }
+  .summary-high {
+    background: #fff5f5;
+    color: #d63031;
+    border: 1px solid #f5b5b5;
   }
 </style>
 {% endblock %}
 
 {% block content %}
 <div class="card-report">
-  <h3 class="report-title">📋 รายงานข้อมูลวัวทั้งหมด</h3>
+  <h3 class="report-title">รายงานข้อมูลวัวทั้งหมด</h3>
 
-  <form method="GET" class="row align-items-end g-2">
+  <!-- ฟอร์มค้นหา -->
+  <form method="GET" class="row align-items-end g-3">
+
+    <!-- ชื่อวัว -->
     <div class="col-md-2">
       <label class="form-label">ชื่อวัว</label>
       <select class="form-select" name="cow_name">
@@ -48,6 +140,8 @@
         {% endfor %}
       </select>
     </div>
+
+    <!-- เพศ -->
     <div class="col-md-2">
       <label class="form-label">เพศ</label>
       <select class="form-select" name="gender">
@@ -56,6 +150,8 @@
         <option value="เมีย" {% if gender == 'เมีย' %}selected{% endif %}>เมีย</option>
       </select>
     </div>
+
+    <!-- วันที่ -->
     <div class="col-md-2">
       <label class="form-label">วันที่เริ่ม</label>
       <input type="date" class="form-control" name="start_date" value="{{ start_date }}">
@@ -64,26 +160,39 @@
       <label class="form-label">วันที่สิ้นสุด</label>
       <input type="date" class="form-control" name="end_date" value="{{ end_date }}">
     </div>
+
+    <!-- RFID -->
     <div class="col-md-2">
       <label class="form-label">RFID Tag</label>
       <input type="text" class="form-control" name="rfid_tag" placeholder="RFID Tag" value="{{ rfid_tag }}">
     </div>
+
+    <!-- อายุ -->
+    <div class="col-md-1">
+      <label class="form-label">อายุ (ปี)</label>
+      <input type="number" name="age" class="form-control" min="0" value="{{ age }}">
+    </div>
+
+    <!-- พันธุ์ -->
+    <div class="col-md-2">
+      <label class="form-label">พันธุ์</label>
+      <select class="form-select" name="breed">
+        <option value="">เลือกข้อมูล</option>
+        {% for b in breeds %}
+        <option value="{{ b }}" {% if b == breed %}selected{% endif %}>{{ b }}</option>
+        {% endfor %}
+      </select>
+    </div>
+
+    <!-- ปุ่มค้นหา -->
     <div class="col-md-2 d-grid">
       <button type="submit" class="btn btn-primary">🔍 ค้นหา</button>
     </div>
   </form>
 
-  <div class="d-flex justify-content-end gap-2 my-3">
-    <a href="{{ url_for('export_excel', **request.args) }}" class="btn btn-success btn-export">
-      📁 ดาวน์โหลด Excel
-    </a>
-    <a href="{{ url_for('export_pdf', **request.args) }}" class="btn btn-danger btn-export">
-      📄 ดาวน์โหลด PDF
-    </a>
-  </div>
-
-  <div class="table-responsive">
-    <table class="table table-bordered table-hover align-middle">
+  <!-- ตารางข้อมูล -->
+  <div class="table-responsive mt-4">
+    <table class="table table-bordered table-hover table-striped align-middle">
       <thead>
         <tr>
           <th>ชื่อวัว</th>
@@ -94,8 +203,6 @@
           <th>พันธุ์</th>
           <th>น้ำหนัก</th>
           <th>อายุ (ปี)</th>
-          
-          
         </tr>
       </thead>
       <tbody>
@@ -103,7 +210,13 @@
         <tr>
           <td>{{ row.cow_name or '-' }}</td>
           <td>{{ row.rfid_tag or 'None' }}</td>
-          <td>{{ row.temperature }}</td>
+          <td>
+            {% if row.temperature %}
+              {{ row.temperature }} °C ({{ row.status or 'สูง' }})
+            {% else %}
+              {{ row.status or '' }}
+            {% endif %}
+          </td>
           <td>{{ row.timestamp }}</td>
           <td>{{ row.gender or '-' }}</td>
           <td>{{ row.breed or '-' }}</td>
@@ -119,8 +232,20 @@
     </table>
   </div>
 </div>
-<div class="mt-3">
-  <p>🐮 จำนวนวัวอุณหภูมิปกติ: <strong>{{ normal_temp_count }}</strong></p>
-  <p>🔥 จำนวนวัวอุณหภูมิสูง: <strong>{{ high_temp_count }}</strong></p>
+
+<!-- ปุ่ม export -->
+<div class="d-flex justify-content-start gap-2 mt-2">
+  <a href="{{ url_for('export_excel', **request.args) }}" class="btn btn-success btn-export">
+    📁 ดาวน์โหลด Excel
+  </a>
+  <a href="{{ url_for('export_pdf', **request.args) }}" class="btn btn-danger btn-export">
+    📄 ดาวน์โหลด PDF
+  </a>
+</div>
+
+<!-- จำนวนวัว -->
+<div class="summary-box">
+  <p class="summary-item summary-normal">🐮 จำนวนวัวอุณหภูมิปกติ: <strong>{{ normal_temp_count }}</strong></p>
+  <p class="summary-item summary-high">🔥 จำนวนวัวอุณหภูมิสูง: <strong>{{ high_temp_count }}</strong></p>
 </div>
 {% endblock %}

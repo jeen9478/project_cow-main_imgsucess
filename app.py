@@ -25,7 +25,7 @@ app.secret_key = 'secret_key'
 
 DB = "cow_data.db"
 USERS_FILE = "users.json"
-PI_STREAM_BASE = os.getenv("PI_STREAM_BASE", "http://192.168.1.170:5001")
+PI_STREAM_BASE = os.getenv("PI_STREAM_BASE", "http://172.20.10.2:5001")
 
 # ---------------- Telegram Config ----------------
 TELEGRAM_TOKEN = "8319289537:AAHFg85Qv1dtVNh9M1F8d6uaoqwS_sF2yIg"
@@ -219,9 +219,12 @@ def report():
     rfid_tag = request.args.get('rfid_tag', '')
     start_date = request.args.get('start_date', '')
     end_date = request.args.get('end_date', '')
+    breed = request.args.get('breed', '')
+    age_filter = request.args.get('age', '')
 
     query = """
-        SELECT cd.*, a.cow_name, a.gender, a.breed, a.birthdate, a.weight
+        SELECT cd.id, cd.rfid_tag, cd.temperature, cd.status, cd.timestamp,
+               a.cow_name, a.gender, a.breed, a.birthdate, a.weight
         FROM cow_data cd
         LEFT JOIN animals a ON cd.rfid_tag = a.rfid_tag
         WHERE 1=1
@@ -243,6 +246,9 @@ def report():
     if end_date:
         query += " AND date(cd.timestamp) <= ?"
         params.append(end_date)
+    if breed:
+        query += " AND a.breed = ?"
+        params.append(breed)
 
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
@@ -250,9 +256,9 @@ def report():
     cur.execute(query, params)
     results = cur.fetchall()
 
-    # หาชื่อวัวทั้งหมดสำหรับ filter dropdown
-    cur.execute("SELECT DISTINCT cow_name FROM animals WHERE cow_name IS NOT NULL")
-    cow_names = [row[0] for row in cur.fetchall()]
+    # หาชื่อวัวและพันธุ์ทั้งหมดสำหรับ dropdown
+    cow_names = [row["cow_name"] for row in cur.execute("SELECT DISTINCT cow_name FROM animals WHERE cow_name IS NOT NULL")]
+    breeds = [row["breed"] for row in cur.execute("SELECT DISTINCT breed FROM animals WHERE breed IS NOT NULL")]
 
     # คำนวณอายุ + นับอุณหภูมิ
     final_results = []
@@ -260,30 +266,51 @@ def report():
     normal_temp_count = 0
 
     for r in results:
-        # คำนวณอายุ
-        birth = r['birthdate']
+        row_dict = dict(r)  # แปลง Row → dict
+        birth = row_dict.get("birthdate")
         age = None
         if birth:
-            birthdate = datetime.strptime(birth, '%Y-%m-%d')
-            age = int((datetime.now() - birthdate).days / 365.25)
+            try:
+                birthdate = datetime.strptime(birth, '%Y-%m-%d')
+                age = int((datetime.now() - birthdate).days / 365.25)
+            except:
+                pass
 
-        # นับอุณหภูมิ
+        # กรองตามอายุ
+        if age_filter:
+            try:
+                if int(age_filter) != age:
+                    continue
+            except:
+                continue
+
+        # นับอุณหภูมิ (ตามค่า temp/status)
         try:
-            temp = float(r['temperature'])
+            temp = float(row_dict["temperature"])
             if temp >= 41.0:
                 high_temp_count += 1
             else:
                 normal_temp_count += 1
         except:
-            pass
+            if row_dict.get("status") == "ปกติ":
+                normal_temp_count += 1
 
-        final_results.append({**r, "age": age})
+        row_dict["age"] = age
+        final_results.append(row_dict)
 
     conn.close()
 
     return render_template("report.html",
                            results=final_results,
                            cow_names=cow_names,
+                           breeds=breeds,
+                           cow_name=cow_name,
+                           gender=gender,
+                           rfid_tag=rfid_tag,
+                           start_date=start_date,
+                           end_date=end_date,
+                           age=age_filter,
+                           breed=breed,
                            high_temp_count=high_temp_count,
                            normal_temp_count=normal_temp_count)
 
@@ -313,21 +340,102 @@ def rfid_result(rfid_tag):
     
 @app.route('/rfid_upload', methods=['POST'])
 def rfid_upload():
+    global last_rfid
     rfid_tag = request.form.get("rfid_tag")
     temperature = request.form.get("temperature")
+    status = request.form.get("status", None)
 
-    if not rfid_tag or not temperature:
-        return "Missing RFID or temperature", 400
+    if not rfid_tag:
+        return "Missing RFID", 400
 
+    last_rfid = rfid_tag  # เก็บค่า RFID ล่าสุด
     conn = sqlite3.connect("cow_data.db")
-    conn.execute("""
-        INSERT INTO cow_data (rfid_tag, temperature, timestamp)
-        VALUES (?, ?, datetime('now','localtime'))
-    """, (rfid_tag, temperature))
+
+    if temperature:   # ✅ ถ้ามีค่าอุณหภูมิส่งมา
+        try:
+            temp_val = float(temperature)
+        except ValueError:
+            temp_val = None
+
+        conn.execute("""
+            INSERT INTO cow_data (rfid_tag, temperature, status, timestamp)
+            VALUES (?, ?, ?, datetime('now','localtime'))
+        """, (
+            rfid_tag,
+            temp_val,
+            "สูง" if (temp_val is not None and temp_val >= TEMP_THRESHOLD) else "ปกติ"
+        ))
+
+    else:  # ✅ ถ้าไม่มี temperature → ใช้ status ที่ส่งมา
+        if not status:
+            status = "รอผลตรวจ"
+        conn.execute("""
+            INSERT INTO cow_data (rfid_tag, temperature, status, timestamp)
+            VALUES (?, ?, ?, datetime('now','localtime'))
+        """, (rfid_tag, None, status))
+
     conn.commit()
     conn.close()
 
-    return "RFID and temperature saved", 200
+    print(f"✅ RFID saved: {rfid_tag} (status={status})")
+    return "RFID saved", 200
+
+@app.route('/pi_upload', methods=['POST'])
+def pi_upload():
+    temperature = request.form.get("temperature")
+    status = request.form.get("status", None)
+
+    # 📌 อาจจะรับภาพด้วย (thermal + visible)
+    thermal_file = request.files.get("image")
+    visible_file = request.files.get("visible_image")
+
+    image_path, visible_image_path = None, None
+
+    # ==== จัดการไฟล์ภาพ ====
+    if thermal_file:
+        filename = f"uploads/thermal_{int(time.time())}.jpg"
+        os.makedirs("uploads", exist_ok=True)
+        thermal_file.save(filename)
+        image_path = filename
+
+    if visible_file:
+        filename2 = f"uploads/visible_{int(time.time())}.jpg"
+        os.makedirs("uploads", exist_ok=True)
+        visible_file.save(filename2)
+        visible_image_path = filename2
+
+    # ==== จัดการอุณหภูมิ + สถานะ ====
+    conn = sqlite3.connect(DB)
+
+    if temperature:
+        try:
+            temp_val = float(temperature)
+        except ValueError:
+            temp_val = None
+
+        conn.execute("""
+            INSERT INTO cow_data (temperature, status, image_path, visible_image_path, timestamp)
+            VALUES (?, ?, ?, ?, datetime('now','localtime'))
+        """, (
+            temp_val,
+            "สูง" if (temp_val is not None and temp_val >= 41) else "ปกติ",
+            image_path,
+            visible_image_path
+        ))
+    else:
+        if not status:
+            status = "ปกติ"
+        conn.execute("""
+            INSERT INTO cow_data (temperature, status, image_path, visible_image_path, timestamp)
+            VALUES (?, ?, ?, ?, datetime('now','localtime'))
+        """, (None, status, image_path, visible_image_path))
+
+    conn.commit()
+    conn.close()
+
+    return "Pi data saved", 200
+
+
 
 @app.route('/logout')
 def logout():
@@ -480,6 +588,8 @@ def export_excel():
 
     return send_file(output, download_name="cow_report.xlsx", as_attachment=True)
 
+
+
 @app.route("/download_xlsx")
 def download_xlsx():
     start_date = request.args.get("start_date")
@@ -493,37 +603,51 @@ def download_xlsx():
 
     # ===== ฟอร์แมต =====
     title_fmt = workbook.add_format({
-        "bold": True, "font_size": 14,
-        "align": "center", "valign": "vcenter",
+        "bold": True, "font_size": 12,
+        "align": "left", "valign": "vcenter",
         "bg_color": "#D9EAD3", "border": 1
     })
-    header_fmt = workbook.add_format({
-        "bold": True,
-        "align": "center", "valign": "vcenter",
+    label_fmt = workbook.add_format({
+        "bold": True, "align": "right",
         "bg_color": "#E2EFDA", "border": 1
     })
     value_fmt = workbook.add_format({
-        "align": "center", "valign": "vcenter",
-        "border": 1
+        "align": "left", "valign": "vcenter", "border": 1
     })
 
-    worksheet.set_column("A:H", 18)
+    row = 0
+    cow_number = 1
 
-    # หัวตาราง
-    headers = ["แท็ก", "ชื่อ", "เพศ", "พันธุ์", "อุณหภูมิ (°C)", "สถานะ", "เวลา"]
-    for col, h in enumerate(headers):
-        worksheet.write(0, col, h, header_fmt)
-
-    # เติมข้อมูล
-    row = 1
     for cow in cows:
-        worksheet.write(row, 0, cow["rfid_tag"] or "-", value_fmt)
-        worksheet.write(row, 1, cow["cow_name"] or "-", value_fmt)
-        worksheet.write(row, 2, cow["gender"] or "-", value_fmt)
+        # หัวบล็อก
+        worksheet.merge_range(row, 0, row, 7, f"🐮 รายงานวัว #{cow_number}", title_fmt)
+        row += 1
+
+        # แท็ก + ชื่อ
+        worksheet.write(row, 0, "แท็ก", label_fmt)
+        worksheet.write(row, 1, cow["rfid_tag"] or "-", value_fmt)
+        worksheet.write(row, 2, "ชื่อ", label_fmt)
+        worksheet.write(row, 3, cow["cow_name"] or "-", value_fmt)
+        row += 1
+
+        # เพศ + พันธุ์
+        worksheet.write(row, 0, "เพศ", label_fmt)
+        worksheet.write(row, 1, cow["gender"] or "-", value_fmt)
+        worksheet.write(row, 2, "พันธุ์", label_fmt)
         worksheet.write(row, 3, cow["breed"] or "-", value_fmt)
-        worksheet.write(row, 4, f"{cow['temperature']:.2f}", value_fmt)
-        worksheet.write(row, 5, cow["status"], value_fmt)
-        worksheet.write(row, 6, cow["timestamp"], value_fmt)
+        row += 1
+
+        # อุณหภูมิ + สถานะ
+        worksheet.write(row, 0, "อุณหภูมิ (°C)", label_fmt)
+        worksheet.write(row, 1, f"{cow['temperature']:.2f}" if cow["temperature"] else "-", value_fmt)
+        worksheet.write(row, 2, "สถานะ", label_fmt)
+        worksheet.write(row, 3, cow["status"], value_fmt)
+        row += 1
+
+        # เวลา
+        worksheet.write(row, 0, "เวลา", label_fmt)
+        worksheet.write(row, 1, cow["timestamp"], value_fmt)
+        row += 1
 
         # แทรกรูปถ้ามี
         if cow["image_path"] and os.path.exists(cow["image_path"]):
@@ -531,22 +655,20 @@ def download_xlsx():
                 from PIL import Image
                 with Image.open(cow["image_path"]) as img:
                     w, h = img.size
-                x_scale, y_scale = 80 / w, 60 / h
-                worksheet.set_row(row, 65)
-                worksheet.insert_image(row, 7, cow["image_path"], {
+                x_scale, y_scale = 120 / w, 100 / h
+                worksheet.set_row(row, 100)
+                worksheet.insert_image(row, 4, cow["image_path"], {
                     "x_scale": min(x_scale, y_scale),
                     "y_scale": min(x_scale, y_scale)
                 })
             except:
-                worksheet.write(row, 7, "-", value_fmt)
-        else:
-            worksheet.write(row, 7, "-", value_fmt)
+                worksheet.write(row, 4, "-", value_fmt)
+        row += 2  # เว้นบรรทัดก่อนวัวถัดไป
+        cow_number += 1
 
-        row += 1
-
-    # สรุปท้าย
-    worksheet.write(row+1, 0, f"🐮 จำนวนวัวอุณหภูมิปกติ: {count_normal}")
-    worksheet.write(row+2, 0, f"🔥 จำนวนวัวอุณหภูมิสูง: {count_high}")
+    # ==== สรุปท้ายไฟล์ ====
+    worksheet.write(row, 0, f"🐮 จำนวนวัวอุณหภูมิปกติ: {count_normal}")
+    worksheet.write(row+1, 0, f"🔥 จำนวนวัวอุณหภูมิสูง: {count_high}")
 
     workbook.close()
     output.seek(0)
@@ -555,6 +677,7 @@ def download_xlsx():
                      as_attachment=True,
                      download_name="cow_report.xlsx",
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
 
 
 # -------------------- Users -------------------------------
@@ -606,71 +729,89 @@ def delete_user(username):
         save_users(users)
     return redirect(url_for('users_page'))
 
-# -------------------- Upload API --------------------------
 @app.route('/upload', methods=['POST'])
 def upload():
-    image = request.files.get('image')
-    visible_image = request.files.get('visible_image')  # ✅ กล้องปกติ
+    image = request.files.get('image')            # thermal image
+    visible_image = request.files.get('visible_image')  # กล้องปกติ
     temperature = request.form.get('temperature')
-    rfid_tag = request.form.get('rfid_tag')  # ✅ รับจาก RFID ด้วย
+    rfid_tag = request.form.get('rfid_tag')       # RFID จาก Pi
 
     if not image or not visible_image or not temperature:
         return "Missing image or temperature", 400
 
     try:
         temp_val = float(temperature.strip())
-    except:
+    except ValueError:
         return "Invalid temperature", 400
 
+    # ถ้าอุณหภูมิต่ำกว่าเกณฑ์ -> ไม่บันทึก
     if temp_val < TEMP_THRESHOLD:
         print(f"ℹ Temp {temp_val:.2f} °C < {TEMP_THRESHOLD}, not saved")
         return "ต่ำกว่าเกณฑ์ ไม่บันทึก", 200
 
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    fname = f"{int(time.time())}.jpg"
+    # ====== ตั้งชื่อไฟล์แยก thermal/visible ======
+    ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+    thermal_fname = f"thermal_{ts}.jpg"
+    visible_fname = f"visible_{ts}.jpg"
 
-    # ===== บันทึกภาพทั้งสองใบ =====
-    rel_thermal = os.path.join("uploads", "thermal_" + fname)
-    rel_visible = os.path.join("uploads", "visible_" + fname)
-    abs_thermal = os.path.join("static", rel_thermal)
-    abs_visible = os.path.join("static", rel_visible)
+    # ====== path ที่จะเก็บใน DB (ใช้ static/uploads/...) ======
+    rel_thermal = f"static/uploads/{thermal_fname}"
+    rel_visible = f"static/uploads/{visible_fname}"
+
+    # ====== path ที่จะ save จริงลงเครื่อง ======
+    abs_thermal = os.path.join(os.getcwd(), rel_thermal).replace("\\", "/")
+    abs_visible = os.path.join(os.getcwd(), rel_visible).replace("\\", "/")
+
+    # ====== สร้างโฟลเดอร์ถ้ายังไม่มี ======
     os.makedirs(os.path.dirname(abs_thermal), exist_ok=True)
 
+    # ====== บันทึกไฟล์ ======
     image.save(abs_thermal)
     visible_image.save(abs_visible)
 
-    # ===== ดึงข้อมูลวัวจาก animals.db =====
-    conn = sqlite3.connect("cow_data.db")
-    cur = conn.cursor()
-    cur.execute("SELECT cow_name, gender, breed, birthdate, weight FROM animals WHERE rfid_tag = ?", (rfid_tag,))
-    cow_info = cur.fetchone()
-    conn.close()
+    # ====== ดึงข้อมูลวัวจาก animals.db ======
+    cow_name = gender = breed = birthdate = None
+    weight = None
+    try:
+        conn = sqlite3.connect(ANIMALS_DB)
+        cur = conn.cursor()
+        cur.execute("""
+            SELECT cow_name, gender, breed, birthdate, weight 
+            FROM animals WHERE rfid_tag = ?
+        """, (rfid_tag,))
+        cow_info = cur.fetchone()
+        conn.close()
+        if cow_info:
+            cow_name, gender, breed, birthdate, weight = cow_info
+    except Exception as e:
+        print("⚠️ animals.db query error:", e)
 
-    if cow_info:
-        cow_name, gender, breed, birthdate, weight = cow_info
-    else:
-        cow_name = gender = breed = birthdate = None
-        weight = None
-
-    # ===== บันทึกลง cow_data.db =====
-    conn = sqlite3.connect("cow_data.db")
-    cur = conn.cursor()
-    cur.execute("""
-        INSERT INTO cow_data (
-            temperature, timestamp, image_path, visible_image_path,
+    # ====== บันทึกลง cow_data.db ======
+    try:
+        conn = sqlite3.connect(COW_DB)
+        cur = conn.cursor()
+        cur.execute("""
+            INSERT INTO cow_data (
+                temperature, timestamp, image_path, visible_image_path,
+                rfid_tag, cow_name, gender, breed, birthdate, weight
+            ) VALUES (?, datetime('now','localtime'), ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            temp_val, rel_thermal, rel_visible,
             rfid_tag, cow_name, gender, breed, birthdate, weight
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        temp_val, timestamp, rel_thermal, rel_visible,
-        rfid_tag, cow_name, gender, breed, birthdate, weight
-    ))
-    conn.commit()
-    conn.close()
+        ))
+        conn.commit()
+        conn.close()
+    except Exception as e:
+        print("❌ cow_data insert error:", e)
+        return "DB error", 500
 
-    # ===== ส่งแจ้งเตือน Telegram =====
+    # ====== ส่งแจ้งเตือน Telegram ======
     send_telegram_alert(temp_val, abs_thermal)
     print(f"✅ Saved + Alert: {temp_val} °C (RFID: {rfid_tag})")
+
     return "บันทึกสำเร็จ", 200
+
+
 
 
 # -------------------- Delete Image ------------------------
@@ -838,6 +979,8 @@ def export_pdf():
     doc.build(elements)
     buffer.seek(0)
     return send_file(buffer, as_attachment=True, download_name='cow_report.pdf', mimetype='application/pdf')
+
+
 
 
 @app.route('/')
