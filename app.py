@@ -185,19 +185,53 @@ def save_users(users):
         json.dump(users, f, ensure_ascii=False, indent=4)
 
 # -------------------- Routes: auth ------------------------
-@app.route("/view/<int:id>")
+def _normalize_rel(path: str) -> str:
+    """คืนค่า path ใต้ static ที่เป็น web path (ใช้ / เสมอ, ไม่ขึ้นต้น static/)"""
+    if not path:
+        return ''
+    p = str(path).replace('\\', '/').lstrip('/')  # \ -> / และตัด / หน้าสุด
+    if p.startswith('static/'):
+        p = p[len('static/'):]                    # ตัด static/ ออก
+    return p
+
+@app.route("/details/<int:id>")
 def view_details(id):
     if 'user' not in session:
         return redirect(url_for('login'))
 
     conn = get_db()
-    cow = conn.execute("SELECT * FROM cow_data WHERE id=?", (id,)).fetchone()
+    row = conn.execute("SELECT * FROM cow_data WHERE id=?", (id,)).fetchone()
     conn.close()
 
-    if not cow:
-        return "ไม่พบข้อมูลวัว", 404
+    if not row:
+        return "ไม่พบข้อมูล", 404
+
+    cow = dict(row)
+
+    # 1) เลือก path จาก DB
+    raw = cow.get('visible_image_path') or cow.get('image_path') or ''
+    rel = _normalize_rel(raw)
+
+    # 2) ตรวจว่ามีไฟล์จริงใต้ static ไหม
+    def exists_under_static(relpath: str) -> bool:
+        return bool(relpath) and os.path.exists(os.path.join('static', relpath))
+
+    if not exists_under_static(rel):
+        # 2.1) กรณีเก่า: เคยเซฟไว้ uploads/ แต่มูฟมา images/
+        alt = rel.replace('uploads/', 'images/') if rel else ''
+        if exists_under_static(alt):
+            rel = alt
+        else:
+            # 2.2) กรณีโหด: ใน DB ไม่มี static/ แต่ไฟล์จริงดันอยู่ static/uploads/*
+            guess = f"uploads/{os.path.basename(rel)}" if rel else ''
+            if exists_under_static(guess):
+                rel = guess
+
+    # ใส่คีย์เดียวให้ template ใช้
+    cow['img_rel'] = rel
 
     return render_template("view.html", cow=cow, active_page="dashboard")
+
 
 @app.route('/login', methods=['GET','POST'])
 def login():
@@ -504,11 +538,25 @@ def dashboard():
     end_time   = f"{end_hour}:{end_min}" if end_hour and end_min else None
 
     # ดึงข้อมูลจาก DB
-    data = get_data(date=date, start_time=start_time, end_time=end_time)
+    rows = get_data(date=date, start_time=start_time, end_time=end_time)
+
+    # ✅ แปลงและ normalize path รูป ก่อนส่งให้ template
+    data = []
+    for r in rows:
+        d = dict(r)
+        raw = (d.get('visible_image_path') or d.get('image_path') or '')
+        p = str(raw).replace('\\', '/')            # กันเคส Windows backslash
+        if p.startswith('static/'):                # ถ้าเก็บแบบมี static/ ก็ตัดออก
+            p = p[len('static/'):]
+        # ถ้าคุณย้ายรูปไปอยู่ static/images แล้ว แต่ DB ยังเป็น uploads/
+        # และอยากให้ชี้ไป images/ ให้เปิดบรรทัดถัดไป:
+        # p = p.replace('uploads/', 'images/')
+        d['img_rel'] = p                           # พาธสัมพันธ์ใต้ static/
+        data.append(d)
 
     return render_template(
         'dashboard.html',
-        data=data,                     # ✅ ส่ง data ไป template
+        data=data,
         active_page='dashboard',
         role=session.get('role'),
         username=session.get('user'),
@@ -518,6 +566,7 @@ def dashboard():
         end_hour_val=end_hour,
         end_min_val=end_min
     )
+
 
 @app.route('/export')
 def export_excel():
@@ -587,97 +636,6 @@ def export_excel():
     output.seek(0)
 
     return send_file(output, download_name="cow_report.xlsx", as_attachment=True)
-
-
-
-@app.route("/download_xlsx")
-def download_xlsx():
-    start_date = request.args.get("start_date")
-    end_date = request.args.get("end_date")
-
-    cows, count_normal, count_high = get_report_data(start_date, end_date)
-
-    output = io.BytesIO()
-    workbook = xlsxwriter.Workbook(output, {'in_memory': True})
-    worksheet = workbook.add_worksheet("รายงานวัว")
-
-    # ===== ฟอร์แมต =====
-    title_fmt = workbook.add_format({
-        "bold": True, "font_size": 12,
-        "align": "left", "valign": "vcenter",
-        "bg_color": "#D9EAD3", "border": 1
-    })
-    label_fmt = workbook.add_format({
-        "bold": True, "align": "right",
-        "bg_color": "#E2EFDA", "border": 1
-    })
-    value_fmt = workbook.add_format({
-        "align": "left", "valign": "vcenter", "border": 1
-    })
-
-    row = 0
-    cow_number = 1
-
-    for cow in cows:
-        # หัวบล็อก
-        worksheet.merge_range(row, 0, row, 7, f"🐮 รายงานวัว #{cow_number}", title_fmt)
-        row += 1
-
-        # แท็ก + ชื่อ
-        worksheet.write(row, 0, "แท็ก", label_fmt)
-        worksheet.write(row, 1, cow["rfid_tag"] or "-", value_fmt)
-        worksheet.write(row, 2, "ชื่อ", label_fmt)
-        worksheet.write(row, 3, cow["cow_name"] or "-", value_fmt)
-        row += 1
-
-        # เพศ + พันธุ์
-        worksheet.write(row, 0, "เพศ", label_fmt)
-        worksheet.write(row, 1, cow["gender"] or "-", value_fmt)
-        worksheet.write(row, 2, "พันธุ์", label_fmt)
-        worksheet.write(row, 3, cow["breed"] or "-", value_fmt)
-        row += 1
-
-        # อุณหภูมิ + สถานะ
-        worksheet.write(row, 0, "อุณหภูมิ (°C)", label_fmt)
-        worksheet.write(row, 1, f"{cow['temperature']:.2f}" if cow["temperature"] else "-", value_fmt)
-        worksheet.write(row, 2, "สถานะ", label_fmt)
-        worksheet.write(row, 3, cow["status"], value_fmt)
-        row += 1
-
-        # เวลา
-        worksheet.write(row, 0, "เวลา", label_fmt)
-        worksheet.write(row, 1, cow["timestamp"], value_fmt)
-        row += 1
-
-        # แทรกรูปถ้ามี
-        if cow["image_path"] and os.path.exists(cow["image_path"]):
-            try:
-                from PIL import Image
-                with Image.open(cow["image_path"]) as img:
-                    w, h = img.size
-                x_scale, y_scale = 120 / w, 100 / h
-                worksheet.set_row(row, 100)
-                worksheet.insert_image(row, 4, cow["image_path"], {
-                    "x_scale": min(x_scale, y_scale),
-                    "y_scale": min(x_scale, y_scale)
-                })
-            except:
-                worksheet.write(row, 4, "-", value_fmt)
-        row += 2  # เว้นบรรทัดก่อนวัวถัดไป
-        cow_number += 1
-
-    # ==== สรุปท้ายไฟล์ ====
-    worksheet.write(row, 0, f"🐮 จำนวนวัวอุณหภูมิปกติ: {count_normal}")
-    worksheet.write(row+1, 0, f"🔥 จำนวนวัวอุณหภูมิสูง: {count_high}")
-
-    workbook.close()
-    output.seek(0)
-
-    return send_file(output,
-                     as_attachment=True,
-                     download_name="cow_report.xlsx",
-                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
 
 
 # -------------------- Users -------------------------------

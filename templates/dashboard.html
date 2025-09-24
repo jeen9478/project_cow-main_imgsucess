@@ -10,13 +10,15 @@
       {% for cow in data %}
         <div class="col-md-4 mb-3">
           <div class="card shadow-sm">
-            {% if cow['visible_image_path'] %}
-              <img src="{{ url_for('static', filename=cow['visible_image_path']) }}" 
-                   class="card-img-top" alt="ภาพวัว (กล้องปกติ)">
-            {% else %}
-              <img src="{{ url_for('static', filename='no-image.png') }}" 
-                   class="card-img-top" alt="ไม่มีภาพ">
-            {% endif %}
+            {% if cow['img_rel'] %}
+          <img src="{{ url_for('static', filename=cow['img_rel']) }}"
+            class="card-img-top" alt="ภาพวัว">
+      {% else %}
+        <img src="{{ url_for('static', filename='no-image.png') }}"
+          class="card-img-top" alt="ไม่มีภาพ">
+      {% endif %}
+
+
             <div class="card-body">
               <h5 class="card-title">วัว: {{ cow['cow_name'] or 'ไม่ระบุชื่อ' }}</h5>
               <p><strong>RFID Tag:</strong> {{ cow['rfid_tag'] or 'ไม่ระบุ' }}</p>
@@ -33,4 +35,3 @@
   {% endif %}
 </div>
 {% endblock %}
-
